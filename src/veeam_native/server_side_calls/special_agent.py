@@ -12,9 +12,28 @@ def commands(params, host_config):
     if params.get('ca_file'):command.extend(['--ca-file',params['ca_file']])
     for key,flag in [('monitor_vm_sessions','--monitor-vm-sessions'),('monitor_backup_catalog','--monitor-backup-catalog'),
                      ('monitor_protected_objects','--monitor-protected-objects'),('monitor_infrastructure','--monitor-infrastructure'),
-                     ('monitor_api_details','--monitor-api-details'),('monitor_security','--monitor-security'),
+                     ('monitor_api_details','--monitor-api-details'),
+                     ('monitor_server_info','--monitor-server-info'),('monitor_license','--monitor-license'),
+                     ('monitor_config_backup','--monitor-config-backup'),('monitor_security','--monitor-security'),
                      ('monitor_replicas','--monitor-replicas')]:
         if params.get(key):command.append(flag)
+    if params.get('viewer_mode'):
+        command.append('--viewer-mode')
+    if 'appliance_os' in params:
+        os_params = params['appliance_os']
+        command.append('--monitor-os')
+        for key in ('include_dm', 'include_sr'):
+            if os_params.get(key):
+                command.append('--'+key.replace('_','-'))
+        if os_params.get('service_metric'):
+            command.extend(['--service-metric',os_params['service_metric'].strip()])
+        if os_params.get('insecure'):
+            command.append('--os-insecure')
+        elif os_params.get('ca_file'):
+            command.extend(['--os-ca-file',os_params['ca_file']])
+        if 'credentials' in os_params:
+            creds = os_params['credentials']
+            command.extend(['--os-user',creds['username'],'--os-password',creds['password'].unsafe()])
     yield SpecialAgentCommand(command_arguments=command)
 
 special_agent_veeam_native=SpecialAgentConfig(name='veeam_native',parameter_parser=noop_parser,commands_function=commands)

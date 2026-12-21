@@ -27,7 +27,7 @@ v = types.ModuleType('cmk.agent_based.v2')
 class Dummy:
     def __init__(self, **kwargs): self.kwargs = kwargs
 class Result:
-    def __init__(self, state, summary=None, notice=None): self.state,self.summary,self.notice=state,summary,notice
+    def __init__(self, state, summary=None, notice=None, details=None): self.state,self.summary,self.notice=state,summary,notice
 class State:
     OK='OK';WARN='WARN';CRIT='CRIT';UNKNOWN='UNKNOWN'
 class Metric:
@@ -73,6 +73,26 @@ class FakeClient:
     def get(self,path): raise AssertionError('unexpected GET '+path)
 
 class CollectorChecks(unittest.TestCase):
+    def test_service_rollup(self):
+        import runpy
+        v.get_value_store = lambda: {}
+        os_checks = runpy.run_path(str(ROOT / 'agent_based/appliance_os.py'))
+        unit = 'veeam-example.service'
+        row = dict(state='stopped', source='node_systemd_unit_state')
+        data = {'items': {'Service '+unit: row, 'Service other.service': dict(state='running')}}
+        services = list(os_checks['discover_os'](data))
+        self.assertEqual([x.kwargs['item'] for x in services], ['Exporter','Services'])
+        params = dict(services[1].kwargs['parameters'])
+        def status():
+            return next(os_checks['check_services'](params, data)).state
+        self.assertEqual(status(), State.CRIT)
+        params['allowed_stopped'] = unit
+        self.assertEqual(status(), State.OK)
+        row['state'] = 'failed'
+        self.assertEqual(status(), State.CRIT)
+        del data['items']['Service '+unit]
+        self.assertEqual(status(), State.UNKNOWN)
+
     def test_snapshot_grouping(self):
         backup,snaps,endpoints = collector.latest_sessions(KASTEN, 14)
         self.assertEqual(len(backup),0)
@@ -86,7 +106,7 @@ class CollectorChecks(unittest.TestCase):
         try:
             opts=SimpleNamespace(history_days=14,skip_snapshot_jobs=False,monitor_vm_sessions=False,
                monitor_backup_catalog=False,monitor_protected_objects=False,monitor_infrastructure=False,
-               monitor_api_details=False,monitor_security=False,monitor_replicas=False)
+               viewer_mode=False,monitor_license=False,monitor_server_info=False,monitor_config_backup=False,monitor_api_details=False,monitor_security=False,monitor_replicas=False)
             output=io.StringIO()
             with contextlib.redirect_stdout(output): collector.run(opts)
         finally: collector.Client=previous
@@ -118,7 +138,7 @@ class CollectorChecks(unittest.TestCase):
         try:
             opts=SimpleNamespace(history_days=14,skip_snapshot_jobs=True,monitor_vm_sessions=False,
                monitor_backup_catalog=False,monitor_protected_objects=False,monitor_infrastructure=False,
-               monitor_api_details=False,monitor_security=False,monitor_replicas=False)
+               viewer_mode=False,monitor_license=False,monitor_server_info=False,monitor_config_backup=False,monitor_api_details=False,monitor_security=False,monitor_replicas=False)
             output=io.StringIO()
             with contextlib.redirect_stdout(output):collector.run(opts)
         finally:collector.Client=previous

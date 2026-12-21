@@ -14,7 +14,7 @@ try:
 except ImportError:
     requests = None
 
-VERSION = '1.0.0'
+VERSION = '2.0.1'
 PAGE_SIZE = 200
 EMPTY_ID = '00000000-0000-0000-0000-000000000000'
 MAX_BODY = 16 * 1024 * 1024
@@ -360,10 +360,10 @@ def run(opts):
     collect('proxies', '/api/v1/backupInfrastructure/proxies/states', True, opts.monitor_infrastructure)
     collect('managed_servers', '/api/v1/backupInfrastructure/managedServers', True, opts.monitor_infrastructure)
     collect('scaleout', '/api/v1/backupInfrastructure/scaleOutRepositories', True, opts.monitor_infrastructure)
-    collect('wan', '/api/v1/backupInfrastructure/wanAccelerators', True, opts.monitor_infrastructure)
-    collect('server', '/api/v1/serverInfo', enabled=opts.monitor_api_details)
-    collect('license', '/api/v1/license', enabled=opts.monitor_api_details)
-    collect('config', '/api/v1/configBackup', enabled=opts.monitor_api_details)
+    collect('wan', '/api/v1/backupInfrastructure/wanAccelerators', True, opts.monitor_infrastructure and not opts.viewer_mode)
+    collect('server', '/api/v1/serverInfo', enabled=not opts.viewer_mode and (opts.monitor_api_details or opts.monitor_server_info))
+    collect('license', '/api/v1/license', enabled=opts.monitor_api_details or opts.monitor_license)
+    collect('config', '/api/v1/configBackup', enabled=not opts.viewer_mode and (opts.monitor_api_details or opts.monitor_config_backup))
     collect('security', '/api/v1/securityAnalyzer/bestPractices', True, opts.monitor_security)
     collect('replicas', '/api/v1/replicas', True, opts.monitor_replicas)
     # Build a unified inventory. A successful backup session is not a configured-job record.
@@ -383,6 +383,9 @@ def run(opts):
     add_custom_jobs(unified, custom_backups, 'PlatformBackupJob', backup_index)
     add_custom_jobs(unified, snapshot_jobs, 'PlatformSnapshotJob', backup_index)
     disambiguate_duplicate_names(unified)
+    health['viewer_mode'] = opts.viewer_mode
+    health['wan_skipped'] = opts.viewer_mode and opts.monitor_infrastructure
+    health['job_names'] = sorted(str(j.get('name') or j.get('id') or 'unknown') for j in unified)
     health['counts'] = {
         'jobs': len(unified) if 'jobs' in data and 'sessions' in data else None,
         'custom_platform_backup_jobs': len(custom_backups) if 'sessions' in data else None,
@@ -397,6 +400,155 @@ def run(opts):
     for key in ('backups','objects','repositories','proxies','managed_servers','scaleout','wan','server','license','config','security','replicas'):
         if key in data: emit(key, data[key])
     return 0
+
+def collect_os(opts):
+    import base64
+    import http.client
+    import ssl
+    target = (opts.host or opts.url).strip()
+    parts = urlsplit(target if '://' in target else 'https://' + target)
+    if (parts.scheme != 'https' or not parts.hostname or parts.username is not None
+            or parts.query or parts.fragment or parts.path not in ('', '/')):
+        raise Failure('Invalid appliance address')
+    if opts.os_insecure:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+    else:
+        context = ssl.create_default_context(cafile=opts.os_ca_file or opts.ca_file)
+    conn = http.client.HTTPSConnection(parts.hostname, 443, context=context, timeout=min(8, opts.timeout))
+    headers = {'Accept':'text/plain; version=0.0.4'}
+    if opts.os_user is not None:
+        token = (opts.os_user + ':' + opts.os_password).encode()
+        headers['Authorization'] = 'Basic ' + base64.b64encode(token).decode()
+    try:
+        conn.request('GET', '/metrics', headers=headers)
+        response = conn.getresponse()
+        if response.status != 200:
+            raise Failure('HTTPS /metrics returned HTTP %d' % response.status)
+        body = response.read(MAX_BODY + 1)
+        if len(body) > MAX_BODY:
+            raise Failure('Metrics exceed 16 MiB')
+    finally:
+        conn.close()
+    return parse_metrics(body, opts)
+
+
+def parse_metrics(body, opts):
+    import math
+    items = {}
+    hidden = []
+    services = {}
+    service_metrics = set()
+    custom_found = False
+    idle = {}
+    bad = []
+    pattern = re.compile(r'^(\w+)(?:\{(.*)\})?\s+(\S+)')
+    label = re.compile(r'(\w+)=("(?:\\.|[^"\\])*")')
+    for line in body.decode().splitlines():
+        match = pattern.match(line)
+        if not match:
+            continue
+        name, labels, raw = match.groups()
+        try:
+            value = float(raw)
+        except ValueError:
+            continue
+        if not math.isfinite(value):
+            continue
+        fields = {k:json.loads(v) for k,v in label.findall(labels or '')}
+        if name.startswith(('veeam_', 'node_veeam_')) and 'service' in name:
+            service_metrics.add(name)
+        if name in ('node_systemd_unit_state', 'veeam_service_up', 'veeam_service_running',
+                    'node_veeam_service_up','veeam_service_state','veeam_service_status',opts.service_metric):
+            unit = next((fields[k] for k in ('name','unit','service','service_name') if fields.get(k)), '')
+            if name == 'node_systemd_unit_state' and not ('veeam' in unit.lower() and unit.endswith('.service')):
+                continue
+            if not unit or value not in (0,1) or any(ord(c)<32 for c in unit):
+                continue
+            state = (fields.get('state') or fields.get('status') or '').lower()
+            if state:
+                if not value:
+                    continue
+            elif name.endswith(('_up','_running')) or name == opts.service_metric:
+                state = 'running' if value else 'stopped'
+            else:
+                continue
+            if name == opts.service_metric:
+                custom_found = True
+            priority = 2 if name == opts.service_metric else int(name != 'node_systemd_unit_state')
+            state = {'up':'running','active':'running','down':'stopped','inactive':'stopped'}.get(state,state)
+            if state == 'failed':
+                priority = 3
+            if unit not in services or priority > services[unit][0]:
+                services[unit] = (priority, state, name)
+            elif priority == services[unit][0] and services[unit][1] != state:
+                services[unit] = (priority,'ambiguous',name)
+            continue
+        if not name.startswith('node_'):
+            continue
+        name = name[5:]
+        device = fields.get('device','')
+        if name == 'cpu_seconds_total' and fields.get('mode') == 'idle':
+            idle[fields['cpu']] = value
+        elif name in ('load1','load5','load15'):
+            items.setdefault('Load',{})[name] = value
+        elif name in ('time_seconds','boot_time_seconds'):
+            items.setdefault('Uptime',{})[name] = value
+        elif name in ('memory_MemTotal_bytes','memory_MemAvailable_bytes','memory_SwapTotal_bytes','memory_SwapFree_bytes'):
+            swap = 'Swap' in name
+            key = 'total' if 'Total' in name else 'free'
+            items.setdefault('Swap' if swap else 'RAM',{})[key] = value
+        elif name in ('filesystem_size_bytes','filesystem_avail_bytes','filesystem_readonly','filesystem_device_error'):
+            mount = fields.get('mountpoint','')
+            if not mount.startswith('/') or fields.get('fstype') in ('tmpfs','devtmpfs','overlay','squashfs','iso9660','proc','sysfs','nsfs','ramfs','cgroup2','tracefs','debugfs','autofs'):
+                continue
+            items.setdefault('Filesystem '+mount,{})[name[11:]] = value
+        elif name in ('vmstat_pswpin','vmstat_pswpout'):
+            items.setdefault('Swap IO',{})[name[7:]] = value
+        elif name in ('disk_read_bytes_total','disk_written_bytes_total','disk_reads_completed_total',
+                      'disk_writes_completed_total','disk_read_time_seconds_total','disk_write_time_seconds_total',
+                      'disk_io_time_seconds_total','disk_io_time_weighted_seconds_total','disk_io_now') and device and not device.startswith(('loop','ram')):
+            items.setdefault('Disk '+device,{})[name[5:]] = value
+        elif name in ('network_receive_bytes_total','network_transmit_bytes_total','network_receive_errs_total','network_transmit_errs_total') and device and device != 'lo':
+            items.setdefault('Interface '+device,{})[name[8:]] = value
+        elif name == 'scrape_collector_success' and value == 0:
+            bad.append(fields.get('collector','unknown'))
+    for unit, (_, state, source) in services.items():
+        key = 'Service '+unit
+        items[key] = dict(state=state, source=source)
+    for key in items:
+        if ((not opts.include_dm and re.fullmatch(r'Disk dm-[0-9]+',key)) or
+                (not opts.include_sr and re.fullmatch(r'Disk sr[0-9]+',key))):
+            hidden.append(key)
+    if idle:
+        items['CPU'] = idle
+    if not items:
+        raise Failure('No supported Node Exporter metrics found')
+    missing = [k for k in ('CPU','RAM','Uptime') if k not in items]
+    if not any(k.startswith('Filesystem ') for k in items):
+        missing.append('filesystem')
+    if opts.service_metric and not custom_found:
+        missing.append('service metric '+opts.service_metric)
+    if not any(k.startswith('Disk ') for k in items):
+        missing.append('diskstats')
+    if not any(k.startswith('Interface ') for k in items):
+        missing.append('network')
+    return dict(items=items, hidden=hidden, service_metrics=sorted(service_metrics), missing=missing,
+                failed=bad, timestamp=time.time())
+
+
+def emit_os(opts):
+    import ssl
+    try:
+        result = collect_os(opts)
+    except Failure as exc:
+        result = {'error':str(exc)}
+    except ssl.SSLCertVerificationError as exc:
+        result = {'error':'HTTPS /metrics: SSLCertVerificationError: '+str(exc.verify_message)}
+    except Exception as exc:
+        result = {'error':'HTTPS /metrics: '+type(exc).__name__}
+    emit('os',result)
 
 def main():
     parser = argparse.ArgumentParser()
@@ -420,9 +572,23 @@ def main():
     parser.add_argument('--monitor-api-details', action='store_true')
     parser.add_argument('--monitor-security', action='store_true')
     parser.add_argument('--monitor-replicas', action='store_true')
+    parser.add_argument('--viewer-mode', action='store_true')
+    parser.add_argument('--include-dm', action='store_true')
+    parser.add_argument('--include-sr', action='store_true')
+    parser.add_argument('--service-metric')
+    parser.add_argument('--monitor-os', action='store_true')
+    parser.add_argument('--os-user')
+    parser.add_argument('--os-password')
+    parser.add_argument('--os-ca-file')
+    parser.add_argument('--os-insecure', action='store_true', help='Skip TLS certificate verification for Node Exporter only')
+    parser.add_argument('--monitor-server-info', action='store_true')
+    parser.add_argument('--monitor-license', action='store_true')
+    parser.add_argument('--monitor-config-backup', action='store_true')
     opts = parser.parse_args()
     if not (1 <= opts.timeout <= 120 and 30 <= opts.budget <= 900 and 1 <= opts.history_days <= 90 and (opts.port is None or 1 <= opts.port <= 65535)):
         parser.error('invalid timeout, budget or history range')
+    if opts.monitor_os:
+        emit_os(opts)
     return run(opts)
 
 if __name__ == '__main__':

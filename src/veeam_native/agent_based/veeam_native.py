@@ -74,7 +74,7 @@ def check_api(section):
     total = counts.get('jobs')
     custom_backups = counts.get('custom_platform_backup_jobs')
     snapshots = counts.get('custom_platform_snapshot_jobs')
-    summary = 'Job monitoring: %s jobs; CustomPlatform backups: %s, snapshot policies: %s' % (
+    summary = 'REST inventory: %s jobs; CustomPlatform backups: %s, snapshot policies: %s' % (
         total if total is not None else 'unavailable',
         custom_backups if custom_backups is not None else 'unavailable',
         snapshots if snapshots is not None else 'disabled/unavailable')
@@ -84,7 +84,15 @@ def check_api(section):
         summary += '; %d API requests' % section['request_count']
     if critical or restricted or optional_errors:
         summary += '; %s required, %s restricted, %s other failures' % (len(critical), len(restricted), len(optional_errors))
-    yield Result(state=state, summary=summary)
+    names = section.get('job_names', [])
+    if section.get('viewer_mode'):
+        summary += '; Backup Viewer'
+    detail = [summary, 'Collector '+str(section.get('version','?')),
+              'Distinct job names for discovery: %d' % len(set(names))]
+    detail.extend('Veeam Job '+n for n in sorted(set(names)))
+    if section.get('viewer_mode'):
+        detail.append('Skipped by policy: serverInfo, configBackup' + (', wanAccelerators' if section.get('wan_skipped') else ''))
+    yield Result(state=state, summary=summary, details='\n'.join(detail))
     if critical:
         yield Result(state=State.CRIT,notice='Required endpoint failed or missing: '+', '.join(critical))
     if restricted:
@@ -274,7 +282,8 @@ def check_repo(item,params,section):
             crit = params.get('free_crit_percent', 10)
             state=State.CRIT if remaining <= crit else State.WARN if remaining <= warn else State.OK
             yield Result(state=state,summary='Free space: %.1f%% (%.1f / %.1f %s)' % (remaining,available,capacity,units))
-            yield Metric('veeam_repository_free_percent',remaining)
+            yield Metric('veeam_repository_free_percent',remaining,boundaries=(0,100))
+            yield Metric('veeam_repository_used_pct',100-remaining,levels=(100-warn,100-crit),boundaries=(0,100))
             yield Metric('veeam_repository_free_gb',available if units=='GB' else available/(1024**3))
             yield Metric('veeam_repository_capacity_gb',capacity if units=='GB' else capacity/(1024**3))
             break

@@ -23,6 +23,9 @@ def migrate_connection(value):
     for old in ('collect_objects', 'collect_infrastructure', 'collect_security', 'collect_replicas'):
         updated.pop(old, None)
     updated.setdefault('port', 9419)
+    if updated.pop('monitor_api_details', False):
+        for key in ('monitor_server_info', 'monitor_license', 'monitor_config_backup'):
+            updated.setdefault(key, True)
     return updated
 
 
@@ -45,8 +48,30 @@ def form():
         'monitor_backup_catalog': DictElement(parameter_form=BooleanChoice(title=Title('Backup inventory (optional)'), help_text=Help('Creates inventory-only Veeam Backup services; these are not verification of restore-point health. Normally leave disabled.'))),
         'monitor_protected_objects': DictElement(parameter_form=BooleanChoice(title=Title('Protected object inventory (optional)'), help_text=Help('Creates per-object inventory services. Normally leave disabled.'))),
         'monitor_infrastructure': DictElement(parameter_form=BooleanChoice(title=Title('Additional infrastructure (optional)'), help_text=Help('Additional API calls for proxies, managed servers, scale-out repositories and WAN accelerators.'))),
-        'monitor_api_details': DictElement(parameter_form=BooleanChoice(title=Title('Server, license and configuration details (optional)'), help_text=Help('Some endpoints require elevated privileges and may return HTTP 403 for read-only accounts.'))),
+        'viewer_mode': DictElement(parameter_form=BooleanChoice(title=Title('Backup Viewer mode'),
+            help_text=Help('Skip serverInfo, configBackup and WAN accelerators even when previously enabled. Keep the existing license setting. Other denied requests still alert.'))),
+        'monitor_server_info': DictElement(parameter_form=BooleanChoice(title=Title('Monitor server information'), help_text=Help('Requires Backup Administrator.'))),
+        'monitor_license': DictElement(parameter_form=BooleanChoice(title=Title('Monitor license'))),
+        'monitor_config_backup': DictElement(parameter_form=BooleanChoice(title=Title('Monitor configuration backup'), help_text=Help('Requires Backup Administrator.'))),
         'monitor_security': DictElement(parameter_form=BooleanChoice(title=Title('Security analyzer (optional)'))),
+        'appliance_os': DictElement(parameter_form=Dictionary(
+            title=Title('Appliance OS (Node Exporter)'),
+            help_text=Help('HTTPS /metrics on port 443. Certificate verification is enabled by default. Uses the REST CA file unless overridden.'),
+            elements={
+                'include_dm': DictElement(parameter_form=BooleanChoice(title=Title('Discover device mapper disks (dm-*)'))),
+                'include_sr': DictElement(parameter_form=BooleanChoice(title=Title('Discover optical drives (sr*)'))),
+                'service_metric': DictElement(parameter_form=String(title=Title('Additional Veeam service metric (optional)'),
+                    help_text=Help('Exact metric name for a binary up/running gauge or a labelled state series. Service label: name, unit, service or service_name.'))),
+                'credentials': DictElement(parameter_form=Dictionary(title=Title('Metrics authentication'), elements={
+                    'username': DictElement(required=True,parameter_form=String(title=Title('Metrics username'),custom_validate=(validators.LengthInRange(min_value=1),))),
+                    'password': DictElement(required=True,parameter_form=Password(title=Title('Metrics password'),migrate=migrate_to_password)),
+                })),
+                'insecure': DictElement(parameter_form=BooleanChoice(
+                    title=Title('Skip TLS certificate validation'),
+                    label=Label('Allow an untrusted certificate for /metrics only'),
+                    help_text=Help('Disables issuer and hostname verification for Node Exporter only. An impersonating server could receive the metrics credentials. Prefer a trusted CA.'))),
+                'ca_file': DictElement(parameter_form=String(title=Title('Metrics CA certificate file on site server'))),
+            })),
         'monitor_replicas': DictElement(parameter_form=BooleanChoice(title=Title('Replica inventory (optional)'))),
     })
 

@@ -1,6 +1,19 @@
-# Veeam B&R API for Checkmk — 1.0.0
+# Veeam B&R API for Checkmk — 2.0.1
 
 Read-only Checkmk special agent for Veeam Backup & Replication REST API.
+
+[Download veeam_native-2.0.1.mkp](releases/veeam_native-2.0.1.mkp) · [SHA-256 checksums](SHA256SUMS.txt) · [Changelog](CHANGELOG.md)
+
+## Linux appliance monitoring
+
+Enable **Appliance OS (Node Exporter)** in the existing **Veeam B&R API** rule. Configure HTTPS metrics sharing in Veeam and supply the separate metrics credentials if required. The site reads `https://HOST/metrics` on port 443. Use a trusted CA and a matching hostname. The REST and metrics endpoints have independent TLS verification settings. No additional appliance packages or Prometheus server are required.
+
+- **Backup Viewer mode** skips server information, configuration backup and WAN accelerators. License monitoring remains independently selectable.
+- **Veeam OS Services** groups the reported Veeam units. The summary lists up to five issues. Open the details for all unit states. Under **Veeam OS usage, services, disk latency and exporter**, set **Allowed stopped services** to comma-separated exact unit names including the `.service` suffix. Explicit failures and missing units still alert. A binary running indicator cannot distinguish stopped from failed.
+- CPU, memory, swap, paging, load, uptime, filesystems, network and disk checks use the counters available on the appliance. Allow two samples for rates. Disk checks include IOPS, latency, busy time and queue depth when available.
+- Device mapper and optical disks are excluded from new discovery by default. Enable them in the appliance rule if needed. Review failed collectors before listing any exact names in **Ignored exporter collectors**.
+
+After upgrading, activate changes and rescan the host. Accept **Veeam OS Services** and check its details before removing old individual unit checks. Review vanished disks separately. Existing job and repository checks keep their names.
 
 ## Support
 
@@ -37,17 +50,18 @@ For session-based jobs the last completion time is used where present; for jobs 
 
 The package is available directly from this repository:
 
-`https://raw.githubusercontent.com/pwladzinski/checkmk-veeam/main/releases/veeam_native-1.0.0.mkp`
+`https://raw.githubusercontent.com/pwladzinski/checkmk-veeam/main/releases/veeam_native-2.0.1.mkp`
 
 Download and install as the Checkmk site user:
 
 ```bash
-wget -O /tmp/veeam_native-1.0.0.mkp \
-  https://raw.githubusercontent.com/pwladzinski/checkmk-veeam/main/releases/veeam_native-1.0.0.mkp
-mkp add /tmp/veeam_native-1.0.0.mkp
+wget -O /tmp/veeam_native-2.0.1.mkp \
+  https://raw.githubusercontent.com/pwladzinski/checkmk-veeam/main/releases/veeam_native-2.0.1.mkp
+echo 'c720d3273edebf671c7fd0a36b02e9a6dc9d1400eadde54d82a574ec79576b53  /tmp/veeam_native-2.0.1.mkp' | sha256sum -c - || exit 1
+mkp add /tmp/veeam_native-2.0.1.mkp
 # Disable any previously enabled veeam_native version, for example:
-mkp disable veeam_native 1.0.6
-mkp enable veeam_native 1.0.0
+# mkp disable veeam_native 1.0.0
+mkp enable veeam_native 2.0.1
 cmk -R
 ```
 

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Copyright (c) 2026 Pawel Wladzinski
-from cmk.rulesets.v1 import Title
-from cmk.rulesets.v1.form_specs import Dictionary, DictElement, Integer, BooleanChoice, DefaultValue, SingleChoice, SingleChoiceElement, validators
+from cmk.rulesets.v1 import Title, Help
+from cmk.rulesets.v1.form_specs import Dictionary, DictElement, String, Integer, BooleanChoice, DefaultValue, SingleChoice, SingleChoiceElement, validators
 from cmk.rulesets.v1.rule_specs import CheckParameters, HostAndItemCondition, Topic
 
 def form():
@@ -56,3 +56,32 @@ def repository_form():
     })
 
 rule_spec_veeam_native_repositories=CheckParameters(name='veeam_native_repositories',title=Title('Veeam Repository space thresholds'),topic=Topic.APPLICATIONS,parameter_form=repository_form,condition=HostAndItemCondition(item_title=Title('Veeam repository name')))
+
+
+def os_form():
+    elements = {
+        key: DictElement(parameter_form=Integer(title=Title(title),prefill=DefaultValue(level),
+            custom_validate=(validators.NumberInRange(min_value=0,max_value=100),)))
+        for key,title,level in (('warn','WARN at usage (%)',85),('crit','CRIT at usage (%)',95))
+    }
+    for key, title in [('cpu','CPU'), ('ram','RAM'), ('swap','Swap'), ('fs','Filesystem'), ('busy','Disk busy time')]:
+        for level, default in [('warn',85),('crit',95)]:
+            elements[key+'_'+level] = DictElement(parameter_form=Integer(
+                title=Title(title+' '+level.upper()+' (%)'), prefill=DefaultValue(default),
+                custom_validate=(validators.NumberInRange(min_value=0,max_value=100),)))
+    elements['latency'] = DictElement(parameter_form=Dictionary(title=Title('Disk mean latency thresholds'), elements={
+        key: DictElement(required=True,parameter_form=Integer(title=Title(key.upper()+' (ms)'),
+            prefill=DefaultValue(default),custom_validate=(validators.NumberInRange(min_value=1),)))
+        for key,default in [('warn',20),('crit',50)]}))
+    elements['allowed_stopped'] = DictElement(parameter_form=String(
+        title=Title('Allowed stopped services'),
+        help_text=Help('Exact unit names including .service, separated by commas. Running and stopped are accepted. Failed and missing states still alert. Applies to the Services item.')))
+    elements['ignored_collectors'] = DictElement(parameter_form=String(
+        title=Title('Ignored exporter collectors (comma-separated exact names)')))
+    return Dictionary(elements=elements)
+
+
+rule_spec_veeam_native_os = CheckParameters(
+    name='veeam_native_os', title=Title('Veeam OS usage, services, disk latency and exporter'),
+    topic=Topic.APPLICATIONS, parameter_form=os_form,
+    condition=HostAndItemCondition(item_title=Title('OS item')))
